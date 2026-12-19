@@ -124,11 +124,24 @@ function buildDropRuns(nodes, pendingCount, windowMessages) {
 
   const droppable = nodes.map((node, index) => {
     if (index === 0) return false
-    if (node.role === 'system') return node.empty
+    if (node.role === 'system') return false
     if (node.message === null) return false
     if (node.role === 'user' && INJECTED_SOURCE_KINDS.has(sourceKindOf(node))) return true
     return !keep.has(node.seq)
   })
+  // Empty rolling checkpoints are only removed together with an adjacent
+  // dropped message; on their own they must not churn on every request.
+  let changed = true
+  while (changed) {
+    changed = false
+    for (let index = 1; index < nodes.length; index++) {
+      const node = nodes[index]
+      if (droppable[index] || node.role !== 'system' || !node.empty) continue
+      if (!droppable[index - 1] && !droppable[index + 1]) continue
+      droppable[index] = true
+      changed = true
+    }
+  }
 
   const runs = []
   let current = []
@@ -176,6 +189,7 @@ export function apply(ctx, config) {
     if (!entry) return
     agents.delete(agent)
     entry.offPreStep?.()
+    entry.offRequest?.()
     entry.disposeRestriction?.()
   }
 
@@ -200,6 +214,8 @@ export function apply(ctx, config) {
       pwsh: false,
       disposeRestriction: undefined,
       offPreStep: undefined,
+      offRequest: undefined,
+      pending: undefined,
     }
     agents.set(agent, entry)
 
@@ -207,8 +223,27 @@ export function apply(ctx, config) {
       const decision = await next()
       if (decision.kind !== 'enter') return decision
       const messages = filterMessages(decision.messages)
-      rollSurface(agent, messages.length, windowMessages, payload.turn, payload.step)
+      entry.pending = { turn: payload.turn, step: payload.step, count: messages.length, applied: false }
       return { ...decision, messages }
+    }, { prepend: true })
+
+    entry.offRequest = agent.ctx.on('agent/request', async (payload, next) => {
+      const config = await next()
+      const pending = entry.pending
+      let count = 0
+      if (pending !== undefined
+        && pending.turn === payload.turn
+        && pending.step === payload.step
+        && !pending.applied) {
+        count = pending.count
+        pending.applied = true
+      }
+      try {
+        rollSurface(agent, count, windowMessages, payload.turn, payload.step)
+      } catch (error) {
+        console.warn('[rolling-chat] could not trim history', error)
+      }
+      return config
     }, { prepend: true })
 
     const states = readToggleStates(agent.session)
