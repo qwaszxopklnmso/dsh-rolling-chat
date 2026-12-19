@@ -10,6 +10,79 @@
 - **极简上下文**：新 preset 不挂载 AGENTS.md、skills、latest-reminder 等注入插件；工作目录上下文关闭；模型切换提示和 runtime-context 快照消息会从模型输入中过滤。自动摘要压缩关闭（`auto: false`）。
 - **状态恢复**：联网搜索开关状态会从 session 的命令日志恢复；按钮的显示状态使用浏览器本地存储辅助。
 
+## 一键安装
+
+需要已安装 DSH（桌面端或终端端）以及 Node.js 22 或更新版本。安装器是跨平台的同一个 Node 脚本，不依赖平台特定的命令。
+
+```powershell
+git clone https://github.com/qwaszxopklnmso/dsh-rolling-chat.git
+cd dsh-rolling-chat
+node install.mjs
+```
+
+不带 `--profile` 时，脚本会读取 `$DSH_HOME`（未设置则为 `~/.dsh`）下的 `profiles` 目录：
+
+- 只有一个 profile：直接使用；
+- 有多个 profile：交互式列出并让你选择；
+- 非交互环境：用 `--profile` 明确指定。
+
+也可以直接指定 profile 名称或完整路径：
+
+```powershell
+# 按名称（位于 ~/.dsh/profiles/<name>）
+node install.mjs --profile desktop
+
+# 按完整 profile 路径（适用于任何平台）
+node install.mjs --profile "C:\Users\me\.dsh\profiles\desktop"
+node install.mjs --profile "$HOME/.dsh/profiles/default"
+
+# 明确定义 DSH 主目录
+node install.mjs --dsh-home "D:\my-dsh" --profile desktop
+```
+
+Windows 还可以使用 PowerShell 包装脚本：
+
+```powershell
+.\install.ps1 -Profile desktop
+.\install.ps1 -Profile "C:\Users\me\.dsh\profiles\desktop"
+```
+
+Linux / macOS 可以使用 shell 包装脚本：
+
+```sh
+./install.sh --profile default
+./install.sh --profile "$HOME/.dsh/profiles/default"
+```
+
+其他选项：
+
+- `--dry-run`：只显示将要做的修改，不写入文件；
+- `--force`：当 `node_modules/<包名>` 已经是真实目录时，允许删除并替换成指向本仓库的链接。
+
+安装器只会修改指定 profile 的：
+
+1. `package.json` 中的 `dependencies` 和 `dsh.profile.bundles`；
+2. `node_modules/dsh-rolling-chat` 与 `node_modules/dsh-rolling-chat-ui` 两个链接（Windows 使用 junction，Linux / macOS 使用目录 symlink）。
+
+它不会运行包管理器，不会修改 DSH 系统插件，也不会重启正在运行的 DSH。安装完成后重启桌面端（点击热重启按钮，或退出后重新打开），或者启动新的终端会话，然后新建聊天并选择 **滚动聊天** preset。
+
+已有的旧聊天不能中途切换 preset，需要新建会话。
+
+## 手动安装（备选）
+
+如果不使用脚本，以 Windows 桌面端 profile `%USERPROFILE%\.dsh\profiles\desktop` 为例：
+
+1. 在 profile 的 `package.json` 的 `dependencies` 中加入：
+
+   ```json
+   "dsh-rolling-chat": "link:<repo>/host",
+   "dsh-rolling-chat-ui": "link:<repo>/ui"
+   ```
+
+2. 在 `dsh.profile.bundles` 末尾加入 `"dsh-rolling-chat"` 和 `"dsh-rolling-chat-ui"`。
+3. 在 profile 的 `node_modules` 中建立两个链接，分别指向本仓库的 `host/` 和 `ui/` 目录。
+4. 重启桌面端，新建聊天并选择 **滚动聊天**。
+
 ## 目录
 
 ```text
@@ -22,45 +95,6 @@ dsh-rolling-chat/
 
 - `host/` 作为 `dsh-rolling-chat` bundle，注册新的 `滚动聊天` preset，并在 preset 的 generation 作用域内挂载 host 插件。
 - `ui/` 作为 `dsh-rolling-chat-ui` 顶层 bundle，提供浏览器端按钮组件。
-
-## 安装
-
-以下以 Windows 桌面端 profile `%USERPROFILE%\.dsh\profiles\desktop` 为例。把 `<repo>` 替换成本仓库的克隆目录，例如 `E:\deepseek-harness\workstation\dsh-rolling-chat`。
-
-1. 克隆本仓库：
-
-   ```powershell
-   git clone https://github.com/qwaszxopklnmso/dsh-rolling-chat.git "$HOME\dsh-rolling-chat"
-   ```
-
-2. 编辑 `%USERPROFILE%\.dsh\profiles\desktop\package.json`：
-
-   - 在 `dependencies` 中加入：
-
-     ```json
-     "dsh-rolling-chat": "link:<repo>/host",
-     "dsh-rolling-chat-ui": "link:<repo>/ui"
-     ```
-
-   - 在 `dsh.profile.bundles` 末尾加入：
-
-     ```json
-     "dsh-rolling-chat",
-     "dsh-rolling-chat-ui"
-     ```
-
-3. 在 profile 的 `node_modules` 中建立链接（如果使用 pnpm 安装，则执行 `pnpm install` 即可）：
-
-   ```powershell
-   New-Item -ItemType Junction -Path "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\dsh-rolling-chat" -Target "<repo>\host"
-   New-Item -ItemType Junction -Path "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\dsh-rolling-chat-ui" -Target "<repo>\ui"
-   ```
-
-   目标已存在时先移除旧链接再创建。
-
-4. 重启桌面端：点击 DSH 的**热重启**按钮，或退出后重新打开程序。重启后新建一个聊天，在模式选择里选择 **滚动聊天**。
-
-已有的旧聊天不能中途切换 preset，需要新建会话。
 
 ## 配置
 
@@ -97,5 +131,9 @@ dsh-rolling-chat/
 ## 说明
 
 本仓库只新增插件和模式，不包含对 DSH 系统插件的修改。安装时只会修改你自己的 profile 配置和指向本仓库的链接。
+
+## License
+
+[MIT](LICENSE)
 
 [![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
