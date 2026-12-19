@@ -4,13 +4,13 @@
       config:
         id: rolling-chat
         name: 滚动聊天
-        description: 首条消息常驻作为规则，只保留最近 3~10 条消息，可开关联网搜索与 pwsh
+        description: 首条消息常驻作为规则，只保留最近 n 条用户消息（默认 12），工具调用与返回不单独计数，可开关联网搜索与 pwsh
         order: 3
         plugins:
           - id: rolling-chat
             name: dsh-rolling-chat
             config:
-              windowMessages: 6
+              windowMessages: 12
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:

@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 
-const DEFAULT_WINDOW_MESSAGES = 6
+const DEFAULT_WINDOW_MESSAGES = 12
 const MIN_WINDOW_MESSAGES = 3
-const MAX_WINDOW_MESSAGES = 10
+const MAX_WINDOW_MESSAGES = 100
 const WEB_TOOLS = ['web_search', 'web_fetch']
 const PWSH_TOOL = 'pwsh'
 const WEB_SEARCH_COMMAND = 'rolling-websearch'
@@ -16,7 +16,7 @@ export const inject = ['commands', 'agents']
 function resolveWindowMessages(config) {
   const value = config?.windowMessages ?? DEFAULT_WINDOW_MESSAGES
   if (!Number.isInteger(value) || value < MIN_WINDOW_MESSAGES || value > MAX_WINDOW_MESSAGES) {
-    throw new Error(`rolling-chat: windowMessages must be an integer from ${MIN_WINDOW_MESSAGES} to ${MAX_WINDOW_MESSAGES}`)
+    throw new Error(`rolling-chat: windowMessages must be an integer user-message count from ${MIN_WINDOW_MESSAGES} to ${MAX_WINDOW_MESSAGES}`)
   }
   return value
 }
@@ -34,12 +34,6 @@ function roleOf(event) {
 
 function sourceKindOf(node) {
   return node.message?.source?.kind
-}
-
-function hasToolCalls(message) {
-  return message?.role === 'assistant'
-    && Array.isArray(message.content)
-    && message.content.some(block => block && block.type === 'tool-call')
 }
 
 function createEmptySystemMessage() {
@@ -95,39 +89,28 @@ function collectSurface(session) {
 }
 
 function buildDropRuns(nodes, pendingCount, windowMessages) {
-  const candidates = []
-  for (const node of nodes) {
-    if (node.role === 'system') continue
-    if (node.message === null) continue
-    if (node.role === 'user' && INJECTED_SOURCE_KINDS.has(sourceKindOf(node))) continue
-    candidates.push(node)
-  }
-
-  const pinned = candidates.find(node => node.role === 'user' && sourceKindOf(node) === 'user')
-  const rolling = candidates.filter(node => node !== pinned)
+  const humanUsers = nodes.filter(node => node.role === 'user' && sourceKindOf(node) === 'user')
+  const pinned = humanUsers[0]
+  const rollingUsers = humanUsers.slice(1)
+  const keepAll = humanUsers.length === 0
+    || rollingUsers.length + pendingCount <= windowMessages
   const keepCount = Math.max(0, windowMessages - pendingCount)
-  let startIndex = Math.max(0, rolling.length - keepCount)
-
-  for (let index = startIndex; index < rolling.length; index++) {
-    if (rolling[index].role !== 'tool') continue
-    for (let earlier = index - 1; earlier >= 0; earlier--) {
-      if (hasToolCalls(rolling[earlier].message)) {
-        if (earlier < startIndex) startIndex = earlier
-        break
-      }
-    }
-  }
-
-  const keep = new Set()
-  if (pinned) keep.add(pinned.seq)
-  for (let index = startIndex; index < rolling.length; index++) keep.add(rolling[index].seq)
+  const firstKeptUser = !keepAll && keepCount > 0 && rollingUsers.length > 0
+    ? rollingUsers[Math.max(0, rollingUsers.length - keepCount)]
+    : undefined
+  const keepIndex = firstKeptUser === undefined
+    ? undefined
+    : nodes.findIndex(node => node.seq === firstKeptUser.seq)
 
   const droppable = nodes.map((node, index) => {
     if (index === 0) return false
     if (node.role === 'system') return false
     if (node.message === null) return false
     if (node.role === 'user' && INJECTED_SOURCE_KINDS.has(sourceKindOf(node))) return true
-    return !keep.has(node.seq)
+    if (keepAll) return false
+    if (pinned !== undefined && node.seq === pinned.seq) return false
+    if (keepIndex !== undefined && index >= keepIndex) return false
+    return true
   })
   // Empty rolling checkpoints are only removed together with an adjacent
   // dropped message; on their own they must not churn on every request.
@@ -223,7 +206,8 @@ export function apply(ctx, config) {
       const decision = await next()
       if (decision.kind !== 'enter') return decision
       const messages = filterMessages(decision.messages)
-      entry.pending = { turn: payload.turn, step: payload.step, count: messages.length, applied: false }
+      const pendingCount = messages.filter(message => message?.source?.kind === 'user').length
+      entry.pending = { turn: payload.turn, step: payload.step, count: pendingCount, applied: false }
       return { ...decision, messages }
     }, { prepend: true })
 

@@ -4,8 +4,8 @@
 
 ## 功能
 
-- **滚动聊天模式** (`rolling-chat`)：基于自带的「聊天模式」，在模型上下文中只保留最近的滚动窗口消息。
-- **窗口大小可调**：`windowMessages` 默认 `6`，允许 `3` 到 `10`。首次人为发送的消息永远保留在最前面，作为该会话持续生效的 prompt/rule，并且不占用滚动窗口计数。
+- **滚动聊天模式** (`rolling-chat`)：基于自带的「聊天模式」，按**用户发送的消息**滚动上下文；助手回复、pwsh 等工具调用与工具返回都不单独计数，始终跟随所属用户消息一起保留。
+- **窗口大小可调**：`windowMessages`（即 `n`）默认 `12`，允许 `3` 到 `100`。首次人为发送的消息永远保留在最前面，作为该会话持续生效的 prompt/rule，并且不占用滚动窗口计数。滚动上下文只统计用户消息，工具调用与返回不会占用窗口名额。
 - **联网搜索开关**：输入框左侧提供 **联网搜索 开/关** 按钮，同时支持 `/rolling-websearch on|off`。关闭时通过 per-agent 的 `tools.restrict` 真正隐藏 `web_search` 和 `web_fetch`，而不是只隐藏按钮。
 - **pwsh 开关**：输入框左侧提供 **pwsh 开/关** 按钮，同时支持 `/rolling-pwsh on|off`。默认关闭；开启后模型才能调用 `pwsh` 工具。该工具在 Windows 上由 `pwsh-sandbox` 提供，实际启动的是 PowerShell 7 的 `pwsh`，不是 Windows 自带的 `powershell.exe`。关闭时会隐藏 `pwsh` 工具。
 - **极简上下文**：新 preset 不挂载 AGENTS.md、skills、latest-reminder 等注入插件；工作目录上下文关闭；模型切换提示和 runtime-context 快照消息会从模型输入中过滤。自动摘要压缩关闭（`auto: false`）。
@@ -105,7 +105,7 @@ dsh-rolling-chat/
 - id: rolling-chat
   name: dsh-rolling-chat
   config:
-    windowMessages: 6
+    windowMessages: 12
 ```
 
 修改后需要重启桌面端或重新加载 preset。
@@ -114,7 +114,7 @@ dsh-rolling-chat/
 
 ## 使用
 
-- 新建 **滚动聊天** 会话后，第一条用户消息作为常驻规则保留；之后只保留最近 `windowMessages` 条消息。
+- 新建 **滚动聊天** 会话后，第一条用户消息作为常驻规则保留；之后只保留最近 `windowMessages` 条**用户消息**，以及每条保留用户消息之后的助手回复、工具调用和工具返回。每次 pwsh 调用和返回都不算一条消息。
 - 输入框左侧的 **联网搜索 开/关** 按钮会调用 `/rolling-websearch on|off`。
 - 输入框左侧的 **pwsh 开/关** 按钮会调用 `/rolling-pwsh on|off`；默认是关闭状态。
 - 也可以直接在输入框输入命令：
@@ -131,7 +131,7 @@ dsh-rolling-chat/
 
 ## 开发与验证
 
-- host 逻辑可在纯 Node 环境中模拟 `agent/pre-step` 进行单元测试：覆盖窗口裁剪、首条消息固定、模型切换与 runtime-context 过滤、tool-call / tool-result 边界以及联网搜索 / pwsh 命令切换。
+- host 逻辑可在纯 Node 环境中模拟 `agent/pre-step` / `agent/request` 进行单元测试：覆盖按用户消息计数裁剪、首条消息固定、工具调用与返回不计数、模型切换与 runtime-context 过滤以及联网搜索 / pwsh 命令切换。
 - 浏览器 bundle 是手写的 `window.__ModuleLoader__.load` 模块，只依赖 React 和 DSH 客户端基线服务。
 - 安装或修改 bundle 后必须重启桌面端，热重启前不会加载新模块。
 
