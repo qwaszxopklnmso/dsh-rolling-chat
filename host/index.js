@@ -5,10 +5,11 @@ const MIN_WINDOW_MESSAGES = 3
 const MAX_WINDOW_MESSAGES = 10
 const WEB_TOOLS = ['web_search', 'web_fetch']
 const COMMAND_NAME = 'rolling-websearch'
+const PRESET_ID = 'rolling-chat'
 const INJECTED_SOURCE_KINDS = new Set(['model-selection', 'runtime-context'])
 
 export const name = 'rolling-chat'
-export const inject = ['commands']
+export const inject = ['commands', 'agents']
 
 function resolveWindowMessages(config) {
   const value = config?.windowMessages ?? DEFAULT_WINDOW_MESSAGES
@@ -50,9 +51,18 @@ function createEmptySystemMessage() {
 
 function readWebSearchEnabled(session) {
   let enabled = true
+  const pending = new Map()
   for (const event of session.snapshotEvents()) {
-    if (event.type !== 'command/run' || event.data.name !== COMMAND_NAME) continue
-    const arg = typeof event.data.args === 'string' ? event.data.args.trim().toLowerCase() : ''
+    if (event.type === 'command/run' && event.data.name === COMMAND_NAME) {
+      const arg = typeof event.data.args === 'string' ? event.data.args.trim().toLowerCase() : ''
+      pending.set(event.data.commandId, arg)
+      continue
+    }
+    if (event.type !== 'command/done') continue
+    const arg = pending.get(event.data.commandId)
+    if (arg === undefined) continue
+    pending.delete(event.data.commandId)
+    if (event.data.kind !== 'success') continue
     if (arg === 'on') enabled = true
     else if (arg === 'off') enabled = false
   }
@@ -165,21 +175,18 @@ export function apply(ctx, config) {
     entry.disposeRestriction?.()
   }
 
-  const setWebSearch = (agent, enabled) => {
-    const entry = agents.get(agent)
-    if (!entry) return false
-    entry.enabled = enabled
+  const applyRestriction = (agent, entry, enabled) => {
     if (!enabled && entry.disposeRestriction === undefined) {
       entry.disposeRestriction = agent.ctx.tools.restrict({ deny: WEB_TOOLS })
     } else if (enabled && entry.disposeRestriction !== undefined) {
       entry.disposeRestriction()
       entry.disposeRestriction = undefined
     }
-    return true
   }
 
-  const attachAgent = (agent) => {
-    if (agents.has(agent)) return
+  const ensureAgent = (agent) => {
+    const existing = agents.get(agent)
+    if (existing !== undefined) return existing
     const entry = {
       enabled: true,
       disposeRestriction: undefined,
@@ -196,21 +203,35 @@ export function apply(ctx, config) {
     }, { prepend: true })
 
     const enabled = readWebSearchEnabled(agent.session)
+    entry.enabled = enabled
     if (!enabled) {
       try {
-        setWebSearch(agent, false)
+        applyRestriction(agent, entry, false)
       } catch (error) {
         console.warn('[rolling-chat] could not apply saved web-search state', error)
       }
     }
+    return entry
+  }
+
+  const setWebSearch = (agent, enabled) => {
+    const entry = ensureAgent(agent)
+    entry.enabled = enabled
+    applyRestriction(agent, entry, enabled)
   }
 
   ctx.effect(() => {
     const offCreated = ctx.on('agent/created', ({ agent }) => {
-      attachAgent(agent)
+      ensureAgent(agent)
     })
     const offDisposed = ctx.on('agent/disposed', ({ agent }) => {
       cleanupAgent(agent)
+    })
+    const offPreset = ctx.on('agent-preset/selected', (sessionId, agentPreset) => {
+      const agent = ctx.agents.get(sessionId)
+      if (agent === undefined) return
+      if (agentPreset === PRESET_ID) ensureAgent(agent)
+      else cleanupAgent(agent)
     })
     const offCommand = ctx.commands.register({
       name: COMMAND_NAME,
@@ -222,9 +243,7 @@ export function apply(ctx, config) {
           return { kind: 'error', text: '用法：/rolling-websearch on 或 /rolling-websearch off' }
         }
         try {
-          if (!setWebSearch(agent, arg === 'on')) {
-            return { kind: 'error', text: '当前会话尚未就绪，请稍后重试。' }
-          }
+          setWebSearch(agent, arg === 'on')
         } catch (error) {
           console.warn('[rolling-chat] could not change web-search state', error)
           return { kind: 'error', text: '切换联网搜索失败，请重试。' }
@@ -236,6 +255,7 @@ export function apply(ctx, config) {
     return () => {
       offCreated()
       offDisposed()
+      offPreset()
       offCommand?.()
       for (const agent of [...agents.keys()]) cleanupAgent(agent)
     }
