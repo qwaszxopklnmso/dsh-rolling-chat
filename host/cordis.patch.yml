@@ -4,7 +4,7 @@
       config:
         id: rolling-chat
         name: 滚动聊天
-        description: 首条消息常驻作为规则，只保留最近 3~10 条消息，可关闭联网搜索
+        description: 首条消息常驻作为规则，只保留最近 3~10 条消息，可开关联网搜索与 pwsh
         order: 3
         plugins:
           - id: rolling-chat
@@ -27,11 +27,15 @@
               allow:
                 - web_search
                 - web_fetch
+                - pwsh
           - id: tool-web
             name: '@deepseek-ai/dsh-tool-web'
             config:
               fetch: true
               searchTimeoutMs: 60000
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
           - id: compaction
             name: cordis:group
             group: true

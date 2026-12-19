@@ -4,7 +4,9 @@ const DEFAULT_WINDOW_MESSAGES = 6
 const MIN_WINDOW_MESSAGES = 3
 const MAX_WINDOW_MESSAGES = 10
 const WEB_TOOLS = ['web_search', 'web_fetch']
-const COMMAND_NAME = 'rolling-websearch'
+const PWSH_TOOL = 'pwsh'
+const WEB_SEARCH_COMMAND = 'rolling-websearch'
+const PWSH_COMMAND = 'rolling-pwsh'
 const PRESET_ID = 'rolling-chat'
 const INJECTED_SOURCE_KINDS = new Set(['model-selection', 'runtime-context'])
 
@@ -49,24 +51,26 @@ function createEmptySystemMessage() {
   }
 }
 
-function readWebSearchEnabled(session) {
-  let enabled = true
+function readToggleStates(session) {
+  const states = { webSearch: true, pwsh: false }
   const pending = new Map()
   for (const event of session.snapshotEvents()) {
-    if (event.type === 'command/run' && event.data.name === COMMAND_NAME) {
+    if (event.type === 'command/run') {
+      if (event.data.name !== WEB_SEARCH_COMMAND && event.data.name !== PWSH_COMMAND) continue
       const arg = typeof event.data.args === 'string' ? event.data.args.trim().toLowerCase() : ''
-      pending.set(event.data.commandId, arg)
+      pending.set(event.data.commandId, { name: event.data.name, arg })
       continue
     }
     if (event.type !== 'command/done') continue
-    const arg = pending.get(event.data.commandId)
-    if (arg === undefined) continue
+    const run = pending.get(event.data.commandId)
+    if (run === undefined) continue
     pending.delete(event.data.commandId)
     if (event.data.kind !== 'success') continue
-    if (arg === 'on') enabled = true
-    else if (arg === 'off') enabled = false
+    if (run.arg !== 'on' && run.arg !== 'off') continue
+    if (run.name === WEB_SEARCH_COMMAND) states.webSearch = run.arg === 'on'
+    else if (run.name === PWSH_COMMAND) states.pwsh = run.arg === 'on'
   }
-  return enabled
+  return states
 }
 
 function collectSurface(session) {
@@ -175,20 +179,25 @@ export function apply(ctx, config) {
     entry.disposeRestriction?.()
   }
 
-  const applyRestriction = (agent, entry, enabled) => {
-    if (!enabled && entry.disposeRestriction === undefined) {
-      entry.disposeRestriction = agent.ctx.tools.restrict({ deny: WEB_TOOLS })
-    } else if (enabled && entry.disposeRestriction !== undefined) {
-      entry.disposeRestriction()
-      entry.disposeRestriction = undefined
-    }
+  const applyAgentRestrictions = (agent, entry) => {
+    const previous = entry.disposeRestriction
+    entry.disposeRestriction = undefined
+    previous?.()
+    const deny = []
+    if (!entry.webSearch) deny.push(...WEB_TOOLS)
+    if (!entry.pwsh) deny.push(PWSH_TOOL)
+    if (deny.length === 0) return
+    const present = deny.filter(toolName => agent.ctx.tools.get(toolName, agent) !== undefined)
+    if (present.length === 0) return
+    entry.disposeRestriction = agent.ctx.tools.restrict({ deny: present })
   }
 
   const ensureAgent = (agent) => {
     const existing = agents.get(agent)
     if (existing !== undefined) return existing
     const entry = {
-      enabled: true,
+      webSearch: true,
+      pwsh: false,
       disposeRestriction: undefined,
       offPreStep: undefined,
     }
@@ -202,22 +211,32 @@ export function apply(ctx, config) {
       return { ...decision, messages }
     }, { prepend: true })
 
-    const enabled = readWebSearchEnabled(agent.session)
-    entry.enabled = enabled
-    if (!enabled) {
-      try {
-        applyRestriction(agent, entry, false)
-      } catch (error) {
-        console.warn('[rolling-chat] could not apply saved web-search state', error)
-      }
+    const states = readToggleStates(agent.session)
+    entry.webSearch = states.webSearch
+    entry.pwsh = states.pwsh
+    try {
+      applyAgentRestrictions(agent, entry)
+    } catch (error) {
+      console.warn('[rolling-chat] could not apply saved tool state', error)
     }
     return entry
   }
 
-  const setWebSearch = (agent, enabled) => {
+  const setToggle = (agent, stateKey, enabled) => {
     const entry = ensureAgent(agent)
-    entry.enabled = enabled
-    applyRestriction(agent, entry, enabled)
+    const previous = entry[stateKey]
+    entry[stateKey] = enabled
+    try {
+      applyAgentRestrictions(agent, entry)
+    } catch (error) {
+      entry[stateKey] = previous
+      try {
+        applyAgentRestrictions(agent, entry)
+      } catch {
+        // Keep the previously working restriction when restoring the old toggle also fails.
+      }
+      throw error
+    }
   }
 
   ctx.effect(() => {
@@ -233,30 +252,45 @@ export function apply(ctx, config) {
       if (agentPreset === PRESET_ID) ensureAgent(agent)
       else cleanupAgent(agent)
     })
-    const offCommand = ctx.commands.register({
-      name: COMMAND_NAME,
-      description: '开关滚动聊天模式的联网搜索：/rolling-websearch on|off',
+    const registerToggle = (commandName, stateKey, description, usage, labels) => ctx.commands.register({
+      name: commandName,
+      description,
       handler: (invocation) => {
         const { agent, rawInput } = invocation
         const arg = (rawInput ?? '').trim().toLowerCase()
         if (arg !== 'on' && arg !== 'off') {
-          return { kind: 'error', text: '用法：/rolling-websearch on 或 /rolling-websearch off' }
+          return { kind: 'error', text: usage }
         }
         try {
-          setWebSearch(agent, arg === 'on')
+          setToggle(agent, stateKey, arg === 'on')
         } catch (error) {
-          console.warn('[rolling-chat] could not change web-search state', error)
-          return { kind: 'error', text: '切换联网搜索失败，请重试。' }
+          console.warn(`[rolling-chat] could not change ${stateKey} state`, error)
+          return { kind: 'error', text: labels.error }
         }
-        return { kind: 'success', text: arg === 'on' ? '联网搜索已开启' : '联网搜索已关闭' }
+        return { kind: 'success', text: arg === 'on' ? labels.on : labels.off }
       },
     })
+    const offWebSearchCommand = registerToggle(
+      WEB_SEARCH_COMMAND,
+      'webSearch',
+      '开关滚动聊天模式的联网搜索：/rolling-websearch on|off',
+      '用法：/rolling-websearch on 或 /rolling-websearch off',
+      { on: '联网搜索已开启', off: '联网搜索已关闭', error: '切换联网搜索失败，请重试。' },
+    )
+    const offPwshCommand = registerToggle(
+      PWSH_COMMAND,
+      'pwsh',
+      '开关滚动聊天模式的 pwsh 工具：/rolling-pwsh on|off',
+      '用法：/rolling-pwsh on 或 /rolling-pwsh off',
+      { on: 'pwsh 已开启', off: 'pwsh 已关闭', error: '切换 pwsh 失败，请重试。' },
+    )
 
     return () => {
       offCreated()
       offDisposed()
       offPreset()
-      offCommand?.()
+      offWebSearchCommand?.()
+      offPwshCommand?.()
       for (const agent of [...agents.keys()]) cleanupAgent(agent)
     }
   })
